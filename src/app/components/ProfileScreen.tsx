@@ -2,18 +2,20 @@
  * ProfileScreen.tsx
  * Path: src/app/components/ProfileScreen.tsx
  */
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { storage, calculateBMI, type UserProfile } from '../lib/fastingStore.ts';
 import { Button } from './ui/button.tsx';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card.tsx';
-import { User, Scale, Ruler, Calendar, Info } from 'lucide-react';
+import { User, Scale, Ruler, Calendar, Info, Loader2 } from 'lucide-react';
 import { haptics } from '../lib/haptics.ts';
+import { supabase } from '../lib/supabase.ts';
 
 interface ProfileScreenProps {
   onSaveComplete?: () => void;
 }
 
 export default function ProfileScreen({ onSaveComplete }: ProfileScreenProps) {
+  const [loading, setLoading] = useState(false);
   const [profile, setProfile] = useState<UserProfile>(
     storage.getProfile() || { 
       name: '', 
@@ -25,21 +27,75 @@ export default function ProfileScreen({ onSaveComplete }: ProfileScreenProps) {
     }
   );
 
-  const handleSave = () => {
+  // Load profile from Supabase on mount to ensure we have the latest cloud data
+  useEffect(() => {
+    async function loadCloudProfile() {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', user.id)
+          .single();
+        
+        if (data && !error) {
+          setProfile(data);
+          storage.saveProfile(data);
+        }
+      }
+    }
+    loadCloudProfile();
+  }, []);
+
+  const handleSave = async () => {
     if (!profile.name.trim()) {
       haptics.error();
       globalThis.alert("Please enter your name to continue.");
       return;
     }
 
+    setLoading(true);
     haptics.medium();
+    
     const bmiValue = calculateBMI(profile.weight, profile.height);
     const updatedProfile = { ...profile, bmi: bmiValue };
     
+    // 1. Save to Local Storage for immediate UI updates
     storage.saveProfile(updatedProfile);
     
-    if (onSaveComplete) {
-      onSaveComplete();
+    // 2. Sync to Supabase Cloud
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      
+      if (user) {
+        const { error } = await supabase
+          .from('profiles')
+          .update({ 
+            name: updatedProfile.name,
+            age: updatedProfile.age,
+            weight: updatedProfile.weight,
+            height: updatedProfile.height,
+            bmi: updatedProfile.bmi,
+            gender: updatedProfile.gender,
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', user.id);
+
+        if (error) throw error;
+        console.log("Cloud sync successful");
+      }
+    } catch (err) {
+      // Type-safe error handling to avoid 'any' error
+      if (err instanceof Error) {
+        console.error("Cloud sync failed:", err.message);
+      } else {
+        console.error("An unknown error occurred during cloud sync");
+      }
+    } finally {
+      setLoading(false);
+      if (onSaveComplete) {
+        onSaveComplete();
+      }
     }
   };
 
@@ -64,7 +120,6 @@ export default function ProfileScreen({ onSaveComplete }: ProfileScreenProps) {
         </CardHeader>
         
         <CardContent className="space-y-6 pb-10">
-          {/* Name Input */}
           <div className="space-y-2">
             <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-500 ml-2">Display Name</label>
             <input 
@@ -76,7 +131,6 @@ export default function ProfileScreen({ onSaveComplete }: ProfileScreenProps) {
             />
           </div>
 
-          {/* Age & Weight Row */}
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-500 ml-2 flex items-center gap-1.5">
@@ -104,7 +158,6 @@ export default function ProfileScreen({ onSaveComplete }: ProfileScreenProps) {
             </div>
           </div>
 
-          {/* Height Input */}
           <div className="space-y-2">
             <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-500 ml-2 flex items-center gap-1.5">
               <Ruler className="w-3 h-3" /> Height (cm)
@@ -118,7 +171,6 @@ export default function ProfileScreen({ onSaveComplete }: ProfileScreenProps) {
             />
           </div>
 
-          {/* BMI Result Card */}
           <div className="p-6 bg-gradient-to-br from-blue-500/10 to-transparent rounded-[32px] border border-blue-500/20 shadow-inner">
             <div className="flex justify-between items-center">
               <div>
@@ -134,7 +186,6 @@ export default function ProfileScreen({ onSaveComplete }: ProfileScreenProps) {
                 </span>
               </div>
             </div>
-            {/* Visual Progress Line for BMI */}
             <div className="mt-4 h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
               <div 
                 className={`h-full transition-all duration-1000 ${currentBMI > 25 ? 'bg-orange-500' : 'bg-blue-500'}`} 
@@ -143,13 +194,19 @@ export default function ProfileScreen({ onSaveComplete }: ProfileScreenProps) {
             </div>
           </div>
 
-          
-
           <Button 
             onClick={handleSave}
-            className="w-full py-10 bg-blue-600 hover:bg-blue-500 rounded-[32px] text-xs font-black uppercase tracking-[0.3em] shadow-2xl shadow-blue-900/30 transition-all active:scale-95 text-white"
+            disabled={loading}
+            className="w-full py-10 bg-blue-600 hover:bg-blue-500 disabled:bg-blue-800 disabled:opacity-70 rounded-[32px] text-xs font-black uppercase tracking-[0.3em] shadow-2xl shadow-blue-900/30 transition-all active:scale-95 text-white flex items-center justify-center gap-2"
           >
-            Confirm Profile
+            {loading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Syncing Profile...
+              </>
+            ) : (
+              'Confirm Profile'
+            )}
           </Button>
         </CardContent>
       </Card>
